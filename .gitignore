@@ -1,0 +1,7 @@
+credentials.py
+__pycache__/
+*.mov
+*.mp4
+*.xlsx
+*.csv
+*.png
