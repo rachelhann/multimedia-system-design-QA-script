@@ -2,6 +2,7 @@ import argparse
 from pymongo import MongoClient
 import ffmpeg
 from fractions import Fraction
+from timecode import Timecode
 # step 1 - add option for the Baselight file, Xytech file,video to process, Excel file to output,
 # uploading to Vimeo, and the Vimeo CSV to output.
 
@@ -87,44 +88,51 @@ def swap_path(baselightFolder, xytechLocations):
 
 
 # group frames into ranges, using the swapped Xytech location as the output path
-finalRecords = []
+def build_ranges(records):
+    # records: list of (location, frameNumbers). Groups consecutive frame
+    # numbers per location into [location, frameRangeStr, first, last] ranges.
+    ranges = []
 
-for folder, frameNumbers in baselightRecords:
-    tempPath = swap_path(folder, xytechLocations)
+    for location, frameNumbers in records:
+        firstNumber = None
+        previousNumber = None
 
-    firstNumber = None
-    previousNumber = None
+        for tempNumber in frameNumbers:
+            # assign firstNumber and previousNumber to temp, start range (25)
+            if firstNumber is None:
+                firstNumber = tempNumber
+                previousNumber = tempNumber
+            # continue sequence (26 = 25 + 1, cont)
+            elif tempNumber == previousNumber + 1:
+                previousNumber = tempNumber
+            # sequence break (60 =/= 29 + 1, end)
+            else:
+                if firstNumber == previousNumber:
+                    frameRange = str(firstNumber)
+                else:
+                    frameRange = str(firstNumber) + '-' + str(previousNumber)
+                # save and append range
+                ranges.append([location, frameRange, firstNumber, previousNumber])
+                # start new range at current number
+                firstNumber = tempNumber
+                previousNumber = tempNumber
 
-    for tempNumber in frameNumbers:
-        # assign firstNumber and previousNumber to temp, start range (25)
-        if firstNumber is None:
-            firstNumber = tempNumber
-            previousNumber = tempNumber
-        # continue sequence (26 = 25 + 1, cont)
-        elif tempNumber == previousNumber + 1:
-            previousNumber = tempNumber
-        # sequence break (60 =/= 29 + 1, end)
-        else:
+        # flush last range after the loop ends
+        if firstNumber is not None:
             if firstNumber == previousNumber:
                 frameRange = str(firstNumber)
             else:
                 frameRange = str(firstNumber) + '-' + str(previousNumber)
-            # save and append range
-            finalRecords.append([tempPath, frameRange, firstNumber, previousNumber])
-            # start new range at current number
-            firstNumber = tempNumber
-            previousNumber = tempNumber
+            ranges.append([location, frameRange, firstNumber, previousNumber])
 
-    # flush last range after the loop ends
-    if firstNumber is not None:
-        if firstNumber == previousNumber:
-            frameRange = str(firstNumber)
-        else:
-            frameRange = str(firstNumber) + '-' + str(previousNumber)
-        finalRecords.append([tempPath, frameRange, firstNumber, previousNumber])
+    return ranges
 
-# step 4 - get video's length (DO THIS FIRST)
-# -  ffprobe to get the video's frame rate and total number of frames.
+
+swappedRecords = [(swap_path(folder, xytechLocations), frames) for folder, frames in baselightRecords]
+finalRecords = build_ranges(swappedRecords)
+
+# step 4 - get video's length
+# ffprobe to get the video's frame rate and total number of frames.
 videoInfo = ffmpeg.probe(args.process)
 videoStream = next(s for s in videoInfo['streams'] if s['codec_type'] == 'video')
 fps = float(Fraction(videoStream['r_frame_rate']))
@@ -139,9 +147,31 @@ print('fps:', fps, '| total frames:', totalFrames) # TEMP
 # step 5 - timecode converter (weekly assignment 10)
 # - do NOT add video's starting timecode.
 # - ex: frame 77 should come out as 00:00:03:05 in timecode
-
+def frame_to_timecode(frameNumber, fps):
+    return str(Timecode(int(fps), frames=frameNumber + 1))
 
 # step 6 - find the marks inside the video
+# 4 second handle, in frames
+handleFrames = round(4 * fps)
+
+# drop frames past the end of the video
+filteredRecords = [(location, [f for f in frames if f <= totalFrames]) for location, frames in swappedRecords]
+# re-group the filtered frames into ranges
+videoRanges = build_ranges(filteredRecords)
+
+for videoRange in videoRanges:
+    location, frameRange, first, last = videoRange
+    # pad the range
+    padStart = max(0, first - handleFrames)
+    padEnd = min(totalFrames, last + handleFrames)
+    videoRange.append(padStart)
+    videoRange.append(padEnd)
+    # convert the padded range to timecode
+    videoRange.append(frame_to_timecode(padStart, fps))
+    videoRange.append(frame_to_timecode(padEnd, fps))
+
+print('Ranges within video length:', len(videoRanges)) # TEMP - should be 14
+print('First video range [location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd]:', videoRanges[0]) # TEMP
 
 # step 7 - make thumbnails
 
