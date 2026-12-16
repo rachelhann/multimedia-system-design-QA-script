@@ -1,6 +1,8 @@
 import argparse
-from pymongo import MongoClient 
-# step 1 - add option for the Baselight file, Xytech file,video to process, Excel file to output, 
+from pymongo import MongoClient
+import ffmpeg
+from fractions import Fraction
+# step 1 - add option for the Baselight file, Xytech file,video to process, Excel file to output,
 # uploading to Vimeo, and the Vimeo CSV to output.
 
 parser = argparse.ArgumentParser(description='THE CRUCIBLE Proj4')
@@ -45,12 +47,50 @@ for lineSpace in file_1:
         continue
     baselightRecords.append(res)
 
-# group frames into ranges
-finalRecords = []
+# step 3 - fill  database (2 collections)
+client = MongoClient('mongodb://localhost:27017/')
+db = client['proj4']
+#  collection 1: baselight - OG Baselight folder + frames (don't swap yet )
+baselightDocs = []
 
 for baselightRecord in baselightRecords:
-    tempPath = baselightRecord[0]
-    frameNumbers = [int(numStr) for numStr in baselightRecord[1:] if numStr.isdigit()]
+    folder = baselightRecord[0]
+    frames = [int(numStr) for numStr in baselightRecord[1:] if numStr.isdigit()]
+    baselightDocs.append({'folder': folder, 'frames': frames})
+
+db.baselight.insert_many(baselightDocs)
+
+# collection 2: Xytech - work order + location
+xytechDocs = []
+
+for location in xytechLocations:
+    xytechDocs.append({'workorder': workOrder, 'location': location})
+
+db.xytech.insert_many(xytechDocs)
+
+# read back out of the populated database, so the rest of the pipeline works
+# off the DB instead of the originally-parsed, in-memory lists.
+baselightRecords = [(doc['folder'], doc['frames']) for doc in db.baselight.find()]
+xytechLocations = [doc['location'] for doc in db.xytech.find()]
+workOrder = db.xytech.find_one()['workorder']
+
+
+def swap_path(baselightFolder, xytechLocations):
+    # drop the leading '/baselightfilesystemN' segment, then find the Xytech
+    # location whose path contains the remainder (same approach as Project 1).
+    parts = baselightFolder.lstrip('/').split('/')
+    remainder = '/'.join(parts[1:])
+    for location in xytechLocations:
+        if remainder in location:
+            return location
+    return None
+
+
+# group frames into ranges, using the swapped Xytech location as the output path
+finalRecords = []
+
+for folder, frameNumbers in baselightRecords:
+    tempPath = swap_path(folder, xytechLocations)
 
     firstNumber = None
     previousNumber = None
@@ -83,35 +123,18 @@ for baselightRecord in baselightRecords:
             frameRange = str(firstNumber) + '-' + str(previousNumber)
         finalRecords.append([tempPath, frameRange, firstNumber, previousNumber])
 
-print(workOrder)            # TEMP - should be 1169
-print(len(xytechLocations)) # TEMP - should be 8
-print(len(finalRecords))    # TEMP - should be 61
-print(finalRecords[0])      # TEMP - first range
-
-# step 3 - fill  database (2 collections) 
-client = MongoClient('mongodb://localhost:27017/')
-db = client['proj4']
-#  collection 1: baselight - OG Baselight folder + frames (don't swap yet )
-baselightDocs = []
-
-for baselightRecord in baselightRecords: 
-    folder = baselightRecord[0]
-    frames = [int(numStr) for numStr in baselightRecord[1:] if numStr.isdigit()]
-    baselightDocs.append({'folder': folder, 'frames': frames})
-
-db.baselight.insert_many(baselightDocs)
-
-# collection 2: Xytech - work order + location
-xytechDocs = [] 
-
-for location in xytechLocations: 
-    xytechDocs.append({'workorder': workOrder, 'location': location})
-
-db.xytech.insert_many(xytechDocs)
-
 # step 4 - get video's length (DO THIS FIRST)
 # -  ffprobe to get the video's frame rate and total number of frames.
+videoInfo = ffmpeg.probe(args.process)
+videoStream = next(s for s in videoInfo['streams'] if s['codec_type'] == 'video')
+fps = float(Fraction(videoStream['r_frame_rate']))
 
+if 'nb_frames' in videoStream:
+    totalFrames = int(videoStream['nb_frames'])
+else:
+    totalFrames = round(float(videoInfo['format']['duration']) * fps)
+
+print('fps:', fps, '| total frames:', totalFrames) # TEMP
 
 # step 5 - timecode converter (weekly assignment 10)
 # - do NOT add video's starting timecode.
