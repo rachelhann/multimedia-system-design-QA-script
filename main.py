@@ -1,4 +1,5 @@
 import argparse
+from pymongo import MongoClient 
 # step 1 - add option for the Baselight file, Xytech file,video to process, Excel file to output, 
 # uploading to Vimeo, and the Vimeo CSV to output.
 
@@ -32,7 +33,7 @@ with open(args.xytech, 'r') as xytechFile:
         elif line.startswith('/'):
             xytechLocations.append(line)
 
-# # read Baselight file: for each line, get the folder and its frame numbers.
+# read Baselight file: for each line, get the folder and its frame numbers.
 with open(args.baselight, 'r') as f:
     file_1 = f.readlines()
 
@@ -87,10 +88,26 @@ print(len(xytechLocations)) # TEMP - should be 8
 print(len(finalRecords))    # TEMP - should be 61
 print(finalRecords[0])      # TEMP - first range
 
-# step 3 - fill  database
-# -  2 collections:
-#     Baselight: OG Baselight folder + frames (don't swap yet )
-#     Xytech: work order + location
+# step 3 - fill  database (2 collections) 
+client = MongoClient('mongodb://localhost:27017/')
+db = client['proj4']
+#  collection 1: baselight - OG Baselight folder + frames (don't swap yet )
+baselightDocs = []
+
+for baselightRecord in baselightRecords: 
+    folder = baselightRecord[0]
+    frames = [int(numStr) for numStr in baselightRecord[1:] if numStr.isdigit()]
+    baselightDocs.append({'folder': folder, 'frames': frames})
+
+db.baselight.insert_many(baselightDocs)
+
+# collection 2: Xytech - work order + location
+xytechDocs = [] 
+
+for location in xytechLocations: 
+    xytechDocs.append({'workorder': workOrder, 'location': location})
+
+db.xytech.insert_many(xytechDocs)
 
 # step 4 - get video's length (DO THIS FIRST)
 # -  ffprobe to get the video's frame rate and total number of frames.
@@ -102,7 +119,7 @@ print(finalRecords[0])      # TEMP - first range
 
 
 # step 6 - find the marks inside the video
-=
+
 # step 7 - make thumbnails
 
 # step 8 - make XML file
