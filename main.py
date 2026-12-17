@@ -1,8 +1,11 @@
 import argparse
+import os
 from pymongo import MongoClient
 import ffmpeg
 from fractions import Fraction
 from timecode import Timecode
+from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 # step 1 - add option for the Baselight file, Xytech file,video to process, Excel file to output,
 # uploading to Vimeo, and the Vimeo CSV to output.
 
@@ -142,11 +145,7 @@ if 'nb_frames' in videoStream:
 else:
     totalFrames = round(float(videoInfo['format']['duration']) * fps)
 
-print('fps:', fps, '| total frames:', totalFrames) # TEMP
-
-# step 5 - timecode converter (weekly assignment 10)
-# - do NOT add video's starting timecode.
-# - ex: frame 77 should come out as 00:00:03:05 in timecode
+# step 5 - timecode converter
 def frame_to_timecode(frameNumber, fps):
     return str(Timecode(int(fps), frames=frameNumber + 1))
 
@@ -173,9 +172,58 @@ for videoRange in videoRanges:
 print('Ranges within video length:', len(videoRanges)) # TEMP - should be 14
 print('First video range [location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd]:', videoRanges[0]) # TEMP
 
-# step 7 - make thumbnails
+# step 7 - make thumbnails (96x74), one per video range, taken at padStart
+THUMB_DIR = 'thumbnails'
+os.makedirs(THUMB_DIR, exist_ok=True)
 
-# step 8 - make XML file
+for i, videoRange in enumerate(videoRanges):
+    location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd = videoRange
+    timestamp = padStart / fps
+    thumbPath = os.path.join(THUMB_DIR, f'thumb_{i}.png')
+    (
+        ffmpeg
+        .input(args.process, ss=timestamp)
+        .output(thumbPath, vframes=1, s='96x74')
+        .overwrite_output()
+        .run(quiet=True)
+    )
+    videoRange.append(thumbPath)
+
+print('First thumbnail:', videoRanges[0][-1]) # TEMP
+
+# step 8 - make XLS file
+# same export as Project 1 (location + frame range), plus new columns for
+# whichever ranges fall under the video's length: padded range, timecode
+# range, and a thumbnail.
+videoRangesByKey = {(vr[0], vr[2], vr[3]): vr[4:] for vr in videoRanges}
+
+wb = Workbook()
+ws = wb.active
+ws.append(['Location', 'Frames to Fix', 'Frame Range w/ Handles', 'Timecode Range', 'Thumbnail'])
+
+for location, frameRange, first, last in finalRecords:
+    row = [location, frameRange]
+    extra = videoRangesByKey.get((location, first, last))
+
+    if extra:
+        padStart, padEnd, tcStart, tcEnd, thumbPath = extra
+        row.append(f'{padStart}-{padEnd}')
+        row.append(f'{tcStart}-{tcEnd}')
+    else:
+        row.append('')
+        row.append('')
+
+    ws.append(row)
+
+    if extra:
+        rowIdx = ws.max_row
+        ws.row_dimensions[rowIdx].height = 56  # ~74px
+        img = XLImage(thumbPath)
+        img.width = 96
+        img.height = 74
+        ws.add_image(img, f'E{rowIdx}')
+
+wb.save(args.excel)
 
 # step 9 - render each shot with watermarks (+EC)
 
