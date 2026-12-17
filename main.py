@@ -1,5 +1,8 @@
 import argparse
 import os
+import csv
+import vimeo
+from credentials import CLIENT_ID, CLIENT_SECRET, ACCESS_TOKEN
 from pymongo import MongoClient
 import ffmpeg
 from fractions import Fraction
@@ -134,6 +137,9 @@ def build_ranges(records):
 swappedRecords = [(swap_path(folder, xytechLocations), frames) for folder, frames in baselightRecords]
 finalRecords = build_ranges(swappedRecords)
 
+# original (unswapped) Baselight path for each Xytech location, for watermarking later
+folderByLocation = {swap_path(folder, xytechLocations): folder for folder, frames in baselightRecords}
+
 # step 4 - get video's length
 # ffprobe to get the video's frame rate and total number of frames.
 videoInfo = ffmpeg.probe(args.process)
@@ -191,42 +197,81 @@ for i, videoRange in enumerate(videoRanges):
 
 print('First thumbnail:', videoRanges[0][-1]) # TEMP
 
-# step 8 - make XLS file
-# same export as Project 1 (location + frame range), plus new columns for
-# whichever ranges fall under the video's length: padded range, timecode
-# range, and a thumbnail.
-videoRangesByKey = {(vr[0], vr[2], vr[3]): vr[4:] for vr in videoRanges}
+# extra credit - swap the first two thumbnails for provided photos
+videoRanges[0][-1] = 'bonus_thumbnails/bonus_1.png'
+videoRanges[1][-1] = 'bonus_thumbnails/bonus_2.png'
 
+# step 8 - make XLS file
+# only the ranges within video's length: location, padded range, timecode range, and thumbnail.
 wb = Workbook()
 ws = wb.active
-ws.append(['Location', 'Frames to Fix', 'Frame Range w/ Handles', 'Timecode Range', 'Thumbnail'])
+ws.append(['Location', 'Frame Range', 'Timecode Range', 'Thumbnail'])
 
-for location, frameRange, first, last in finalRecords:
-    row = [location, frameRange]
-    extra = videoRangesByKey.get((location, first, last))
-
-    if extra:
-        padStart, padEnd, tcStart, tcEnd, thumbPath = extra
-        row.append(f'{padStart}-{padEnd}')
-        row.append(f'{tcStart}-{tcEnd}')
-    else:
-        row.append('')
-        row.append('')
-
-    ws.append(row)
-
-    if extra:
-        rowIdx = ws.max_row
-        ws.row_dimensions[rowIdx].height = 56  # ~74px
-        img = XLImage(thumbPath)
-        img.width = 96
-        img.height = 74
-        ws.add_image(img, f'E{rowIdx}')
+for location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd, thumbPath in videoRanges:
+    ws.append([location, f'{padStart}-{padEnd}', f'{tcStart}-{tcEnd}'])
+    rowIdx = ws.max_row
+    ws.row_dimensions[rowIdx].height = 56  # ~74px
+    img = XLImage(thumbPath)
+    img.width = 96
+    img.height = 74
+    ws.add_image(img, f'D{rowIdx}')
 
 wb.save(args.excel)
 
-# step 9 - render each shot with watermarks (+EC)
+# step 9 - render each shot with watermarks
+# top = original Baselight path, bottom = new Xytech path
+RENDER_DIR = 'renders'
+os.makedirs(RENDER_DIR, exist_ok=True)
 
-# step 10 -upload to Vimeo (weekly assignment 11)
+for i, videoRange in enumerate(videoRanges):
+    location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd, thumbPath = videoRange
+    originalFolder = folderByLocation[location]
+    startTime = padStart / fps
+    duration = (padEnd - padStart) / fps
+    outPath = os.path.join(RENDER_DIR, f'shot_{i}.mp4')
+
+    vf = (
+        f"drawtext=text='{originalFolder}':x=(w-text_w)/2:y=10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.5,"
+        f"drawtext=text='{location}':x=(w-text_w)/2:y=h-text_h-10:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.5"
+    )
+
+    (
+        ffmpeg
+        .input(args.process, ss=startTime, t=duration)
+        .output(outPath, vf=vf)
+        .overwrite_output()
+        .run(quiet=True)
+    )
+    videoRange.append(outPath)
+
+# step 10 - upload to Vimeo (weekly assignment 11)
+if args.vimeo:
+    vimeoClient = vimeo.VimeoClient(token=ACCESS_TOKEN, key=CLIENT_ID, secret=CLIENT_SECRET)
+
+    for i, videoRange in enumerate(videoRanges):
+        location, frameRange, first, last, padStart, padEnd, tcStart, tcEnd, thumbPath, outPath = videoRange
+        videoUri = vimeoClient.upload(outPath, data={
+            'name': f'Shot {i}: {location} {frameRange}',
+            'description': f'Frame range {frameRange}, padded {padStart}-{padEnd}',
+        })
+        videoRange.append(videoUri)
+        print('Uploaded:', outPath, '->', videoUri) # TEMP
+
+        # extra credit - swap the first two videos' Vimeo thumbnails for provided photos
+        if i == 0:
+            vimeoClient.upload_picture(videoUri, 'bonus_thumbnails/bonus_1.png', activate=True)
+        elif i == 1:
+            vimeoClient.upload_picture(videoUri, 'bonus_thumbnails/bonus_2.png', activate=True)
 
 # step 11 - make the vimeo CSV
+if args.vimeo:
+    with open(args.csv, 'w', newline='') as csvFile:
+        writer = csv.writer(csvFile)
+        writer.writerow(['Title', 'URI', 'Public link', 'Status'])
+
+        for videoRange in videoRanges:
+            videoUri = videoRange[-1]
+            info = vimeoClient.get(videoUri + '?fields=name,link,status,uri').json()
+            writer.writerow([info['name'], info['uri'], info['link'], info['status']])
+
+    print('Wrote Vimeo CSV:', args.csv) # TEMP
